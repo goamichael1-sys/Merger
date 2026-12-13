@@ -47,6 +47,9 @@ class AutoMergeService : AccessibilityService() {
     private var status: TextView? = null
     private var startBtn: Button? = null
     private var buyBtn: Button? = null
+    private var rowsTv: TextView? = null
+    private var colsTv: TextView? = null
+    private var fixRow: LinearLayout? = null
     private var panelLp: WindowManager.LayoutParams? = null
     private var curPkg = ""              // app currently in the foreground
     private var dismissed = false        // long-press close
@@ -161,10 +164,20 @@ class AutoMergeService : AccessibilityService() {
         buyBtn = btn("", long = { clearBuy() }) { setBuy() }
         refreshBuyBtn()
 
-        // Only the two one-time setup buttons live here. Rows/cols come from Set board, tolerance is automatic,
+        // Only the two one-time setup buttons live here. Rows/cols are detected after Set board (long-press it to correct), tolerance is automatic,
         // and buying is automatic whenever a buy button has been set.
-        val b = row(btn("Set board") { setBoard() }, buyBtn!!)
-        val bodyView = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL; addView(b) }
+        rowsTv = label("${cfg.rows}"); colsTv = label("${cfg.cols}")
+        val fix = LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            addView(row(label("Rows"), btn("−") { cfg.rows = (cfg.rows - 1).coerceAtLeast(1); syncSteppers() }, rowsTv!!,
+                btn("+") { cfg.rows = (cfg.rows + 1).coerceAtMost(12); syncSteppers() }))
+            addView(row(label("Cols"), btn("−") { cfg.cols = (cfg.cols - 1).coerceAtLeast(1); syncSteppers() }, colsTv!!,
+                btn("+") { cfg.cols = (cfg.cols + 1).coerceAtMost(12); syncSteppers() }))
+        }
+        fixRow = fix
+        val setBoardBtn = btn("Set board", long = { fix.visibility = if (fix.visibility == View.VISIBLE) View.GONE else View.VISIBLE }) { setBoard() }
+        val b = row(setBoardBtn, buyBtn!!)
+        val bodyView = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL; addView(b); addView(fix) }
         body = bodyView
         root.addView(status)
         root.addView(bodyView)
@@ -246,25 +259,50 @@ class AutoMergeService : AccessibilityService() {
     private fun setBoard() {
         if (running) stop("Stopped")
         pickPoints(listOf(
-            "1/4  Tap the CENTRE of the TOP-LEFT slot",
-            "2/4  Tap the CENTRE of the slot right NEXT to it (same row)",
-            "3/4  Tap the CENTRE of the slot right BELOW the top-left one",
-            "4/4  Tap the CENTRE of the BOTTOM-RIGHT slot"
+            "1/2  Tap the CENTRE of the TOP-LEFT slot",
+            "2/2  Tap the CENTRE of the BOTTOM-RIGHT slot"
         )) { p ->
-            val stepX = p[1].x - p[0].x
-            val stepY = p[2].y - p[0].y
-            val minStep = dp(20)
-            val cols = if (abs(stepX) < minStep) 1 else ((p[3].x - p[0].x) / stepX).roundToInt() + 1
-            val rows = if (abs(stepY) < minStep) 1 else ((p[3].y - p[0].y) / stepY).roundToInt() + 1
-            if (cols < 1 || rows < 1 || cols > 12 || rows > 12 || (cols == 1 && rows == 1)) {
-                toast("Couldn't read that board - tap the 4 spots again"); setStatus("Board not saved"); return@pickPoints
-            }
-            cfg.rows = rows; cfg.cols = cols
-            cfg.x1 = p[0].x; cfg.y1 = p[0].y; cfg.x2 = p[3].x; cfg.y2 = p[3].y
+            cfg.x1 = p[0].x; cfg.y1 = p[0].y; cfg.x2 = p[1].x; cfg.y2 = p[1].y
             if (curPkg.isNotEmpty()) cfg.gamePkg = curPkg     // panel now only shows in this game
-            setStatus("Board saved: $rows rows × $cols cols")
+            detectGrid()
         }
     }
+
+    /** After the two corner taps: look at the screen and count the rows/columns by itself. */
+    private fun detectGrid() {
+        setStatus("Reading the board…")
+        panel?.alpha = 0f
+        main.postDelayed({
+            val screen = wm.maximumWindowMetrics.bounds
+            val sw = screen.width().toFloat(); val sh = screen.height().toFloat()
+            takeScreenshot(Display.DEFAULT_DISPLAY, exec, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    main.post { panel?.alpha = 1f }
+                    val hb = r.hardwareBuffer
+                    val bmp = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                    hb.close()
+                    if (bmp == null) { main.post { gridResult(null, null) }; return }
+                    val sx = bmp.width / sw; val sy = bmp.height / sh
+                    val cols = Grid.count(bmp, cfg.x1 * sx, cfg.x2 * sx, cfg.y1 * sy, cfg.y2 * sy, true)
+                    val rows = Grid.count(bmp, cfg.y1 * sy, cfg.y2 * sy, cfg.x1 * sx, cfg.x2 * sx, false)
+                    bmp.recycle()
+                    main.post { gridResult(rows, cols) }
+                }
+                override fun onFailure(errorCode: Int) { main.post { panel?.alpha = 1f; gridResult(null, null) } }
+            })
+        }, 300)
+    }
+
+    private fun gridResult(rows: Int?, cols: Int?) {
+        cfg.rows = rows ?: 2
+        cfg.cols = cols ?: 2
+        syncSteppers()
+        val guess = if (rows == null || cols == null) " (unsure, long-press Set board to fix)" else ""
+        setStatus("Board: ${cfg.rows} rows × ${cfg.cols} cols$guess")
+    }
+
+    /** Hidden fix-up for the rare wrong guess: long-press Set board. */
+    private fun syncSteppers() { rowsTv?.text = "${cfg.rows}"; colsTv?.text = "${cfg.cols}" }
 
     private fun setBuy() {
         if (running) stop("Stopped")

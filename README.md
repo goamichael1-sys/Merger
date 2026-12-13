@@ -12,7 +12,7 @@ No API keys, no internet, no ads. Android 11+.
 1. Open MergeBot → **Open Accessibility settings** → enable MergeBot.
    (If greyed out: App info → ⋮ → *Allow restricted settings*.)
 2. Open the game. A floating panel appears (drag it by its title).
-3. Tap **Set board** and follow the 4 prompts (top-left slot, the slot next to it, the slot below it, bottom-right slot). Rows/cols are detected from that.
+3. Tap **Set board**, then the centre of the top-left slot and the centre of the bottom-right slot. Rows/cols are detected automatically (long-press **Set board** to correct them if it guesses wrong).
 4. Optional: **Set buy** → tap the game's buy/spawn button (long-press it to clear). Once set, buying is automatic.
 5. Tap **ON/OFF**. It merges every pair it finds and buys when nothing can merge.
 
