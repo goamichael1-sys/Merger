@@ -17,6 +17,8 @@ class Board(val n: Int) {
  */
 object Matcher {
     private var emptySig: FloatArray? = null
+    /** Smallest distance between any two non-empty slots in the last findPair call (for the status line). */
+    var closest = -1f
 
     fun signature(bmp: Bitmap, cx: Int, cy: Int, hx: Int, hy: Int): FloatArray {
         val x0 = (cx - hx).coerceIn(0, bmp.width - 1)
@@ -78,14 +80,17 @@ object Matcher {
     fun findPair(b: Board, tol: Float, failed: Set<Int>): IntArray? {
         var best: IntArray? = null
         var bd = Float.MAX_VALUE
+        var any = Float.MAX_VALUE
         for (i in 0 until b.n) {
             if (b.empty[i]) continue
             for (j in i + 1 until b.n) {
                 if (b.empty[j] || (i * 64 + j) in failed) continue
                 val d = dist(b.sigs[i]!!, b.sigs[j]!!)
+                if (d < any) any = d
                 if (d < tol && d < bd) { bd = d; best = intArrayOf(i, j) }
             }
         }
+        closest = if (any == Float.MAX_VALUE) -1f else any
         return best
     }
 }

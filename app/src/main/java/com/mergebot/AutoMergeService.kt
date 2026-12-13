@@ -24,6 +24,8 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * One service does everything: floating panel (accessibility overlay), screenshots
@@ -44,10 +46,8 @@ class AutoMergeService : AccessibilityService() {
     private var body: LinearLayout? = null
     private var status: TextView? = null
     private var startBtn: Button? = null
-    private var rowsTv: TextView? = null
-    private var colsTv: TextView? = null
-    private var tolTv: TextView? = null
     private var buyBtn: Button? = null
+    private var panelLp: WindowManager.LayoutParams? = null
     private var curPkg = ""              // app currently in the foreground
     private var dismissed = false        // long-press close
     private var pausedByLeave = false    // bot was running when the game left the foreground
@@ -59,6 +59,7 @@ class AutoMergeService : AccessibilityService() {
     private var lastAction = 0           // 0 none, 1 merge, 2 buy
     private var lastPair = -1
     private var buyFails = 0
+    private var noise = 1f               // how much an untouched board 'wiggles' between screenshots (animations)
     private val failed = HashSet<Int>()
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -125,11 +126,12 @@ class AutoMergeService : AccessibilityService() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun btn(t: String, f: () -> Unit) = Button(ui).apply {
+    private fun btn(t: String, long: (() -> Unit)? = null, f: () -> Unit) = Button(ui).apply {
         text = t; textSize = 11f; isAllCaps = false
         minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
         setPadding(dp(8), dp(4), dp(8), dp(4))
         setOnClickListener { f() }
+        if (long != null) setOnLongClickListener { long(); true }
     }
 
     private fun label(t: String) = TextView(ui).apply { text = t; textSize = 12f; setTextColor(Color.WHITE); setPadding(dp(4), 0, dp(4), 0) }
@@ -152,27 +154,20 @@ class AutoMergeService : AccessibilityService() {
         val header = row(title, toggle)
         root.addView(header)
 
-        rowsTv = label("${cfg.rows}"); colsTv = label("${cfg.cols}"); tolTv = label("%.1f".format(cfg.tol))
         status = label("Ready").apply { textSize = 11f }
         startBtn = btn("") { if (running) { pausedByLeave = false; stop("Stopped") } else start() }
         refreshOnOff()
         header.addView(startBtn, 1)   // ON/OFF stays visible even when the panel is collapsed
-        buyBtn = btn(if (cfg.autoBuy) "Auto-buy: ON" else "Auto-buy: OFF") {
-            cfg.autoBuy = !cfg.autoBuy; buyBtn?.text = if (cfg.autoBuy) "Auto-buy: ON" else "Auto-buy: OFF"
-        }
+        buyBtn = btn("", long = { clearBuy() }) { setBuy() }
+        refreshBuyBtn()
 
-        val b = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
-        b.addView(row(btn("Set board") { setBoard() }, btn("Set buy") { setBuy() }))
-        b.addView(row(label("Rows"), btn("−") { cfg.rows = (cfg.rows - 1).coerceAtLeast(1); rowsTv?.text = "${cfg.rows}" },
-            rowsTv!!, btn("+") { cfg.rows = (cfg.rows + 1).coerceAtMost(12); rowsTv?.text = "${cfg.rows}" }))
-        b.addView(row(label("Cols"), btn("−") { cfg.cols = (cfg.cols - 1).coerceAtLeast(1); colsTv?.text = "${cfg.cols}" },
-            colsTv!!, btn("+") { cfg.cols = (cfg.cols + 1).coerceAtMost(12); colsTv?.text = "${cfg.cols}" }))
-        b.addView(row(label("Tol"), btn("−") { cfg.tol = (cfg.tol - 0.5f).coerceAtLeast(1f); tolTv?.text = "%.1f".format(cfg.tol) },
-            tolTv!!, btn("+") { cfg.tol = (cfg.tol + 0.5f).coerceAtMost(15f); tolTv?.text = "%.1f".format(cfg.tol) }))
-        b.addView(row(buyBtn!!))
-        b.addView(status)
-        body = b
-        root.addView(b)
+        // Only the two one-time setup buttons live here. Rows/cols come from Set board, tolerance is automatic,
+        // and buying is automatic whenever a buy button has been set.
+        val b = row(btn("Set board") { setBoard() }, buyBtn!!)
+        val bodyView = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL; addView(b) }
+        body = bodyView
+        root.addView(status)
+        root.addView(bodyView)
 
         // drag the panel by its title
         var dx = 0f; var dy = 0f; var sx = 0; var sy = 0
@@ -196,8 +191,16 @@ class AutoMergeService : AccessibilityService() {
             true
         }
         wm.addView(root, lp)
+        panelLp = lp
         panel = root
         updateVisibility()
+    }
+
+    private fun refreshBuyBtn() { buyBtn?.text = if (cfg.buyReady) "Set buy ✓" else "Set buy" }
+
+    private fun clearBuy() {
+        cfg.buyX = -1f; cfg.buyY = -1f
+        refreshBuyBtn(); setStatus("Buy button cleared (merge only)")
     }
 
     private fun removePanel() {
@@ -243,12 +246,23 @@ class AutoMergeService : AccessibilityService() {
     private fun setBoard() {
         if (running) stop("Stopped")
         pickPoints(listOf(
-            "Tap the CENTRE of the TOP-LEFT slot of the board",
-            "Now tap the CENTRE of the BOTTOM-RIGHT slot"
+            "1/4  Tap the CENTRE of the TOP-LEFT slot",
+            "2/4  Tap the CENTRE of the slot right NEXT to it (same row)",
+            "3/4  Tap the CENTRE of the slot right BELOW the top-left one",
+            "4/4  Tap the CENTRE of the BOTTOM-RIGHT slot"
         )) { p ->
-            cfg.x1 = p[0].x; cfg.y1 = p[0].y; cfg.x2 = p[1].x; cfg.y2 = p[1].y
+            val stepX = p[1].x - p[0].x
+            val stepY = p[2].y - p[0].y
+            val minStep = dp(20)
+            val cols = if (abs(stepX) < minStep) 1 else ((p[3].x - p[0].x) / stepX).roundToInt() + 1
+            val rows = if (abs(stepY) < minStep) 1 else ((p[3].y - p[0].y) / stepY).roundToInt() + 1
+            if (cols < 1 || rows < 1 || cols > 12 || rows > 12 || (cols == 1 && rows == 1)) {
+                toast("Couldn't read that board - tap the 4 spots again"); setStatus("Board not saved"); return@pickPoints
+            }
+            cfg.rows = rows; cfg.cols = cols
+            cfg.x1 = p[0].x; cfg.y1 = p[0].y; cfg.x2 = p[3].x; cfg.y2 = p[3].y
             if (curPkg.isNotEmpty()) cfg.gamePkg = curPkg     // panel now only shows in this game
-            setStatus("Board saved (${cfg.rows}×${cfg.cols})")
+            setStatus("Board saved: $rows rows × $cols cols")
         }
     }
 
@@ -256,7 +270,7 @@ class AutoMergeService : AccessibilityService() {
         if (running) stop("Stopped")
         pickPoints(listOf("Tap the game's BUY / spawn-new-item button")) { p ->
             cfg.buyX = p[0].x; cfg.buyY = p[0].y
-            setStatus("Buy button saved")
+            refreshBuyBtn(); setStatus("Buy button saved (long-press Set buy to clear)")
         }
     }
 
@@ -264,23 +278,47 @@ class AutoMergeService : AccessibilityService() {
 
     private fun start() {
         if (!cfg.boardReady) { toast("Tap Set board first"); return }
-        running = true; idle = 0; prevSigs = null; lastAction = 0; buyFails = 0; failed.clear()
+        running = true; idle = 0; prevSigs = null; lastAction = 0; buyFails = 0; noise = 1f; failed.clear()
+        body?.visibility = View.GONE            // keep the panel small while running
         refreshOnOff(); setStatus("Running…")
         loopSoon(300)
     }
 
     private fun stop(msg: String) {
         running = false
+        panel?.alpha = 1f
         refreshOnOff(); setStatus(msg)
     }
 
     private fun loopSoon(delay: Long) { main.postDelayed({ if (running) capture() }, delay) }
 
+    /** True if the floating panel sits on top of the board (then it would be in the screenshot). */
+    private fun panelHitsBoard(): Boolean {
+        val p = panel ?: return false
+        if (p.visibility != View.VISIBLE || !cfg.boardReady) return false
+        val loc = IntArray(2); p.getLocationOnScreen(loc)
+        val stepX = if (cfg.cols > 1) abs(cfg.x2 - cfg.x1) / (cfg.cols - 1) else 160f
+        val stepY = if (cfg.rows > 1) abs(cfg.y2 - cfg.y1) / (cfg.rows - 1) else 160f
+        val l = minOf(cfg.x1, cfg.x2) - stepX / 2; val r = maxOf(cfg.x1, cfg.x2) + stepX / 2
+        val t = minOf(cfg.y1, cfg.y2) - stepY / 2; val b = maxOf(cfg.y1, cfg.y2) + stepY / 2
+        return loc[0] < r && loc[0] + p.width > l && loc[1] < b && loc[1] + p.height > t
+    }
+
     private fun capture() {
+        // If the panel covers part of the board it would be read as "slots", so hide it for the screenshot.
+        val hide = panelHitsBoard()
+        if (hide) panel?.alpha = 0f
+        main.postDelayed({
+            if (running) shoot() else { panel?.alpha = 1f }
+        }, if (hide) 100L else 0L)
+    }
+
+    private fun shoot() {
         val screen = wm.maximumWindowMetrics.bounds
         val sw = screen.width().toFloat(); val sh = screen.height().toFloat()
         takeScreenshot(Display.DEFAULT_DISPLAY, exec, object : TakeScreenshotCallback {
             override fun onSuccess(r: ScreenshotResult) {
+                main.post { panel?.alpha = 1f }
                 val hb = r.hardwareBuffer
                 val bmp = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
                 hb.close()
@@ -289,7 +327,7 @@ class AutoMergeService : AccessibilityService() {
                 bmp.recycle()
                 main.post { if (running) act(board) }
             }
-            override fun onFailure(errorCode: Int) { main.post { loopSoon(1000) } }
+            override fun onFailure(errorCode: Int) { main.post { panel?.alpha = 1f; loopSoon(1000) } }
         })
     }
 
@@ -314,12 +352,17 @@ class AutoMergeService : AccessibilityService() {
         return board
     }
 
+    private fun f1(v: Float) = "%.1f".format(v)
+
     private fun act(board: Board) {
         val n = board.n; val cols = cfg.cols
         val prev = prevSigs
         if (prev != null && prev.size == n) {
-            val changed = (0 until n).any { prev[it] != null && board.sigs[it] != null && Matcher.dist(prev[it]!!, board.sigs[it]!!) > 4f }
+            var maxD = 0f
+            for (i in 0 until n) { val a = prev[i]; val b = board.sigs[i]; if (a != null && b != null) maxD = max(maxD, Matcher.dist(a, b)) }
+            val changed = maxD > 4f
             when (lastAction) {
+                0 -> noise = 0.7f * noise + 0.3f * maxD.coerceAtMost(4f)      // untouched board: measure animation noise
                 1 -> if (changed) failed.clear() else failed.add(lastPair)   // merge did nothing → don't retry this pair
                 2 -> if (changed) buyFails = 0 else buyFails++
             }
@@ -327,7 +370,9 @@ class AutoMergeService : AccessibilityService() {
         prevSigs = Array(n) { board.sigs[it] }
         lastAction = 0
 
-        val pair = Matcher.findPair(board, cfg.tol, failed)
+        // match tolerance is automatic: stricter for a calm board, a bit looser for an animated one
+        val tol = (3.5f + 1.5f * noise).coerceIn(3.5f, 8f)
+        val pair = Matcher.findPair(board, tol, failed)
         if (pair != null) {
             val a = slotCentre(pair[0] / cols, pair[0] % cols)
             val b = slotCentre(pair[1] / cols, pair[1] % cols)
@@ -337,35 +382,55 @@ class AutoMergeService : AccessibilityService() {
             drag(b, a) { loopSoon(900) }
             return
         }
-        if (cfg.autoBuy && cfg.buyReady && buyFails < 3 && board.empty.any { it }) {
+        if (cfg.buyReady && buyFails < 3 && board.empty.any { it }) {
             lastAction = 2; idle = 0
-            setStatus("Buying new item")
+            setStatus("No pair to merge → buying")
             tap(PointF(cfg.buyX, cfg.buyY)) { loopSoon(1000) }
             return
         }
         idle++
-        if (idle >= 12) stop("Nothing left to do (board full / no pairs)")
-        else { setStatus("Waiting… ($idle)"); loopSoon(700) }
+        val items = board.empty.count { !it }
+        val info = "closest ${f1(Matcher.closest)} / tol ${f1(tol)} · $items items, ${n - items} empty"
+        if (idle >= 12) stop("Stopped: nothing to do ($info)")
+        else { setStatus("Waiting… ($info)"); loopSoon(700) }
     }
 
     // ------------------------------------------------------------------ gestures
 
+    /** Hold briefly, then slide: many games ignore a drag that starts moving instantly. */
     private fun drag(from: PointF, to: PointF, done: () -> Unit) {
-        val path = Path().apply { moveTo(from.x, from.y); lineTo(to.x, to.y) }
-        gesture(path, 450, done)
+        setPanelTouchable(false)
+        val finish = { setPanelTouchable(true); done() }
+        val hold = Path().apply { moveTo(from.x, from.y) }
+        val move = Path().apply { moveTo(from.x, from.y); lineTo(to.x, to.y) }
+        val s1 = GestureDescription.StrokeDescription(hold, 0, 200, true)
+        val s2 = s1.continueStroke(move, 0, 500, false)
+        send(GestureDescription.Builder().addStroke(s1).build()) { ok ->
+            if (!ok) finish()
+            else send(GestureDescription.Builder().addStroke(s2).build()) { finish() }
+        }
     }
 
     private fun tap(p: PointF, done: () -> Unit) {
+        setPanelTouchable(false)
         val path = Path().apply { moveTo(p.x, p.y) }
-        gesture(path, 60, done)
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build()
+        send(g) { setPanelTouchable(true); done() }
     }
 
-    private fun gesture(path: Path, ms: Long, done: () -> Unit) {
-        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, ms)).build()
+    private fun send(g: GestureDescription, cb: (Boolean) -> Unit) {
         val ok = dispatchGesture(g, object : GestureResultCallback() {
-            override fun onCompleted(d: GestureDescription?) { done() }
-            override fun onCancelled(d: GestureDescription?) { done() }
+            override fun onCompleted(d: GestureDescription?) { cb(true) }
+            override fun onCancelled(d: GestureDescription?) { cb(false) }
         }, null)
-        if (!ok) done()
+        if (!ok) cb(false)
+    }
+
+    /** While a gesture is being injected the panel must not swallow it if it happens to sit over a slot. */
+    private fun setPanelTouchable(touchable: Boolean) {
+        val p = panel ?: return; val lp = panelLp ?: return
+        lp.flags = if (touchable) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                   else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        try { wm.updateViewLayout(p, lp) } catch (_: Exception) {}
     }
 }

@@ -28,11 +28,10 @@ class MainActivity : Activity() {
             "1. Tap the button below, find MergeBot in Accessibility (Downloaded apps) and turn it ON.\n" +
             "   If it is greyed out: App info > ⋮ menu > Allow restricted settings.\n" +
             "2. Open your game. A small MergeBot panel floats on top (drag it by its title; LONG-PRESS the title to close it).\n" +
-            "3. Set rows/cols to match the board (this game: 5 rows × 3 cols).\n" +
-            "4. Tap Set board, then tap the CENTRE of the top-left slot, then the CENTRE of the bottom-right slot.\n" +
-            "5. Optional: tap Set buy, then tap the game's buy/spawn button so the bot can also create new items.\n" +
-            "6. Press the ON/OFF button. After Set board, the panel only shows inside this game, and the bot pauses by itself if you leave the game.\n\n" +
-            "If it merges things that are not identical, lower the match tolerance (Tol −). If it misses pairs, raise it (Tol +)."
+            "3. Tap Set board and follow the 4 prompts: centre of the top-left slot, the slot next to it, the slot below it, then the bottom-right slot. Rows and columns are worked out for you.\n" +
+            "4. Optional: tap Set buy, then tap the game's buy/spawn button. Once set, the bot buys by itself whenever nothing can be merged (long-press Set buy to clear it).\n" +
+            "5. Press ON. That's it: it merges every pair it finds and buys new items when there is nothing to merge. After Set board the panel only shows inside this game, and the bot pauses by itself if you leave the game.\n\n" +
+            "The status line under the title shows what it is doing, and when it is stuck it shows the closest match it found."
         ))
         col.addView(button("1) Open Accessibility settings") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

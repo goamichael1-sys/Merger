@@ -19,10 +19,6 @@ class Cfg(ctx: Context) {
     var rows: Int get() = sp.getInt("rows", 5); set(v) { sp.edit().putInt("rows", v).apply() }
     var cols: Int get() = sp.getInt("cols", 3); set(v) { sp.edit().putInt("cols", v).apply() }
 
-    /** Max average colour difference (0-255) for two slots to count as "the same item". */
-    var tol: Float get() = sp.getFloat("tol", 3.5f); set(v) { sp.edit().putFloat("tol", v).apply() }
-    var autoBuy: Boolean get() = sp.getBoolean("autoBuy", true); set(v) { sp.edit().putBoolean("autoBuy", v).apply() }
-
     /** Package name of the game; the panel only appears while this app is in the foreground. */
     var gamePkg: String get() = sp.getString("game", "") ?: ""; set(v) { sp.edit().putString("game", v).apply() }
 
