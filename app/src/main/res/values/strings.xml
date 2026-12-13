@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">MergeBot</string>
+    <string name="service_desc">Takes screenshots on your phone (never sent anywhere) and performs drag gestures to merge matching items in merge games.</string>
+</resources>
