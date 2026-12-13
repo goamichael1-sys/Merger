@@ -365,7 +365,7 @@ class AutoMergeService : AccessibilityService() {
                 bmp.recycle()
                 main.post { if (running) act(board) }
             }
-            override fun onFailure(errorCode: Int) { main.post { panel?.alpha = 1f; loopSoon(1000) } }
+            override fun onFailure(errorCode: Int) { main.post { panel?.alpha = 1f; setStatus("Screenshot refused (code $errorCode): capture is blocked here"); loopSoon(1500) } }
         })
     }
 
@@ -394,6 +394,12 @@ class AutoMergeService : AccessibilityService() {
 
     private fun act(board: Board) {
         val n = board.n; val cols = cfg.cols
+        // A blocked screen (secure window / Secure Folder / DRM) comes back as pure black: nothing to read.
+        val lum = board.sigs.filterNotNull().map { it.average() }
+        if (lum.isNotEmpty() && lum.average() < 12.0) {
+            stop("Screenshot is BLACK: this game blocks screen capture, so the bot can't see the board")
+            return
+        }
         val prev = prevSigs
         if (prev != null && prev.size == n) {
             var maxD = 0f
